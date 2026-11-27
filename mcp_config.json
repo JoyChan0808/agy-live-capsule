@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "capsule": { "command": "node", "args": ["${PLUGIN_ROOT}/src/mcp-entry.mjs"] }
+  }
+}

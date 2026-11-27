@@ -1,0 +1,6 @@
+{
+  "name": "agy-live-capsule",
+  "displayName": "Antigravity 实时监控胶囊",
+  "version": "1.0.0",
+  "description": "在 Antigravity 顶栏实时显示 Gemini 额度、上下文与缓存命中率。"
+}
