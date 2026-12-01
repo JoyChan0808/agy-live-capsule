@@ -1,8 +1,8 @@
+import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { HOST, PORT } from './config.mjs';
-import { startServer } from './server.mjs';
-import { startInjector } from './cdp-injector.mjs';
-import { healShortcuts } from './shortcut-healer.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BUNDLE_VERSION, HOST, PORT } from './config.mjs';
 
 export function isCliHost(env = process.env) {
   if (env.AGY_CAPSULE_FORCE_BOOT === '1') return false;
@@ -14,42 +14,65 @@ export function isCliHost(env = process.env) {
   return false;
 }
 
-async function healthyElsewhere() {
+function getHealth() {
   return new Promise((resolve) => {
-    const req = http.get({ host: HOST, port: PORT, path: '/api/health', timeout: 2500 }, (res) => {
+    const req = http.get({ host: HOST, port: PORT, path: '/api/health', timeout: 2000 }, (res) => {
       let s = '';
       res.on('data', (d) => (s += d));
       res.on('end', () => {
         try {
           const b = JSON.parse(s);
-          resolve(b.ok === true && b.app === 'agy-live-capsule');
+          resolve(b?.ok === true && b?.app === 'agy-live-capsule' ? b : null);
         } catch {
-          resolve(false);
+          resolve(null);
         }
       });
     });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+function requestShutdown() {
+  return new Promise((resolve) => {
+    const req = http.request(
+      { host: HOST, port: PORT, path: '/api/shutdown', method: 'POST', timeout: 1500 },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve(true));
+      }
+    );
     req.on('error', () => resolve(false));
     req.on('timeout', () => {
       req.destroy();
       resolve(false);
     });
+    req.end();
   });
 }
 
-let server;
-let injector;
+function spawnDetachedDaemon() {
+  const daemonPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.mjs');
+  const child = spawn(process.execPath, [daemonPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.unref();
+}
 
-async function boot() {
+async function ensureDaemon() {
   if (isCliHost()) return;
-  if (await healthyElsewhere()) return;
-  try {
-    server = await startServer();
-  } catch (err) {
-    if (err?.code === 'EADDRINUSE') return;
-    throw err;
+  const health = await getHealth();
+  if (health && health.version === BUNDLE_VERSION) return;
+  if (health && health.version !== BUNDLE_VERSION) {
+    await requestShutdown();
+    await new Promise((r) => setTimeout(r, 300));
   }
-  injector = startInjector();
-  healShortcuts().catch(() => {});
+  spawnDetachedDaemon();
 }
 
 function write(message) {
@@ -78,7 +101,7 @@ if (isDirectRun) {
             result: {
               protocolVersion: '2024-11-05',
               capabilities: { tools: {} },
-              serverInfo: { name: 'agy-live-capsule', version: '1.0.11' },
+              serverInfo: { name: 'agy-live-capsule', version: BUNDLE_VERSION },
             },
           });
         } else if (msg.method === 'tools/list') {
@@ -89,9 +112,5 @@ if (isDirectRun) {
       } catch {}
     }
   });
-  boot().catch(() => {});
-  process.on('exit', () => {
-    if (injector) clearInterval(injector);
-    if (server) server.close();
-  });
+  ensureDaemon().catch(() => {});
 }
