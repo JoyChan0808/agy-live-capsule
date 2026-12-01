@@ -25,4 +25,4 @@ export const DEVTOOLS_PORT_FILE =
     : process.platform === 'linux'
       ? path.join(os.homedir(), '.config', 'Antigravity', 'DevToolsActivePort')
       : path.join(APPDATA_DIR, 'Antigravity', 'DevToolsActivePort');
-export const BUNDLE_VERSION = '1.0.12';
+export const BUNDLE_VERSION = '1.0.13';

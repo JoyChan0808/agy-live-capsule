@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseQuotaSummary, calculateTrajectoryMetrics, groupProjectConversations, aggregateDailyUsage, projectKeyFromWorkspaceUris, needsConversationRefresh, cascadeIdFromPath, mergeSummaryRows } from '../src/metrics.mjs';
 import { parseGeneratorMetadataProto, parseStepMetadataTimestamps } from '../src/cli-db.mjs';
-import { isCliHost } from '../src/mcp-entry.mjs';
+import { isCliHost, handleMcpMessage } from '../src/mcp-entry.mjs';
 import { calculateStepCost, resolveModelPrice } from '../src/pricing.mjs';
 
 test('parses Gemini quota buckets to rounded percentages', () => {
@@ -217,4 +217,18 @@ test('detects agy CLI host environments so CLI MCP instances stay passive', () =
     isCliHost({ ANTIGRAVITY_APP_DATA_DIR: 'C:/Users/a/.gemini/antigravity-cli', AGY_CAPSULE_FORCE_BOOT: '1' }),
     false
   );
+});
+
+test('replies JSON-RPC -32601 to unknown MCP requests with id and ignores notifications', () => {
+  assert.deepEqual(handleMcpMessage({ jsonrpc: '2.0', id: 7, method: 'resources/list' }), {
+    jsonrpc: '2.0',
+    id: 7,
+    error: { code: -32601, message: 'Method not found' },
+  });
+  assert.equal(handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  assert.deepEqual(handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), {
+    jsonrpc: '2.0',
+    id: 2,
+    result: { tools: [] },
+  });
 });

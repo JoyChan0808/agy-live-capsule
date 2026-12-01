@@ -75,6 +75,31 @@ async function ensureDaemon() {
   spawnDetachedDaemon();
 }
 
+export function handleMcpMessage(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  if (msg.method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'agy-live-capsule', version: BUNDLE_VERSION },
+      },
+    };
+  }
+  if (msg.method === 'tools/list') {
+    return { jsonrpc: '2.0', id: msg.id, result: { tools: [] } };
+  }
+  if (msg.method === 'ping') {
+    return { jsonrpc: '2.0', id: msg.id, result: {} };
+  }
+  if (msg.id !== undefined && msg.id !== null) {
+    return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } };
+  }
+  return null;
+}
+
 function write(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
@@ -93,22 +118,8 @@ if (isDirectRun) {
       buffer = buffer.slice(at + 1);
       if (!line) continue;
       try {
-        const msg = JSON.parse(line);
-        if (msg.method === 'initialize') {
-          write({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: {
-              protocolVersion: '2024-11-05',
-              capabilities: { tools: {} },
-              serverInfo: { name: 'agy-live-capsule', version: BUNDLE_VERSION },
-            },
-          });
-        } else if (msg.method === 'tools/list') {
-          write({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } });
-        } else if (msg.method === 'ping') {
-          write({ jsonrpc: '2.0', id: msg.id, result: {} });
-        }
+        const reply = handleMcpMessage(JSON.parse(line));
+        if (reply) write(reply);
       } catch {}
     }
   });
