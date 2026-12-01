@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseQuotaSummary, calculateTrajectoryMetrics, groupProjectConversations, aggregateDailyUsage, projectKeyFromWorkspaceUris, needsConversationRefresh, cascadeIdFromPath } from '../src/metrics.mjs';
+import { parseQuotaSummary, calculateTrajectoryMetrics, groupProjectConversations, aggregateDailyUsage, projectKeyFromWorkspaceUris, needsConversationRefresh, cascadeIdFromPath, mergeSummaryRows } from '../src/metrics.mjs';
+import { parseGeneratorMetadataProto, parseStepMetadataTimestamps } from '../src/cli-db.mjs';
 import { calculateStepCost, resolveModelPrice } from '../src/pricing.mjs';
 
 test('parses Gemini quota buckets to rounded percentages', () => {
@@ -114,4 +115,94 @@ test('aggregates session totalTokens and per-day daily token usage', () => {
   assert.equal(agg.daily[0].date, '2026-11-27');
   assert.equal(agg.daily[0].totalTokens, 2100);
   assert.equal(agg.today.totalTokens, 2100);
+});
+
+function encodeVarint(n) {
+  const bytes = [];
+  let v = BigInt(n);
+  do {
+    let b = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v > 0n) b |= 0x80;
+    bytes.push(b);
+  } while (v > 0n);
+  return Buffer.from(bytes);
+}
+function encodeTag(field, wire) {
+  return encodeVarint((field << 3) | wire);
+}
+function encodeLenDelim(field, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  return Buffer.concat([encodeTag(field, 2), encodeVarint(buf.length), buf]);
+}
+function encodeVarField(field, val) {
+  return Buffer.concat([encodeTag(field, 0), encodeVarint(val)]);
+}
+
+test('decodes CLI SQLite gen_metadata and step timestamp protobufs', () => {
+  const usageBuf = Buffer.concat([
+    encodeVarField(2, 2902),
+    encodeVarField(3, 236),
+    encodeVarField(5, 14701),
+    encodeVarField(9, 103),
+  ]);
+  const ctxWinBuf = Buffer.concat([encodeVarField(1, 24744), encodeVarField(4, 512000)]);
+  const chatStartBuf = encodeLenDelim(10, ctxWinBuf);
+  const mapEntryBuf = Buffer.concat([encodeLenDelim(1, 'model_enum'), encodeLenDelim(2, 'MODEL_PLACEHOLDER_M526')]);
+  const chatModelBuf = Buffer.concat([
+    encodeLenDelim(4, usageBuf),
+    encodeLenDelim(9, chatStartBuf),
+    encodeLenDelim(19, 'gemini-4-hydrogen'),
+    encodeLenDelim(20, mapEntryBuf),
+  ]);
+  const gmBuf = Buffer.concat([
+    encodeLenDelim(2, Buffer.concat([encodeVarint(1), encodeVarint(2)])),
+    encodeLenDelim(1, chatModelBuf),
+  ]);
+
+  const parsed = parseGeneratorMetadataProto(gmBuf);
+  assert.deepEqual(parsed.stepIndices, [1, 2]);
+  assert.equal(parsed.chatModel.responseModel, 'gemini-4-hydrogen');
+  assert.equal(parsed.chatModel.model, 'MODEL_PLACEHOLDER_M526');
+  assert.equal(parsed.chatModel.usage.inputTokens, '2902');
+  assert.equal(parsed.chatModel.usage.cacheReadTokens, '14701');
+  assert.equal(parsed.chatModel.usage.outputTokens, '236');
+  assert.equal(parsed.chatModel.chatStartMetadata.contextWindowMetadata.estimatedTokensUsed, 24744);
+  assert.equal(parsed.chatModel.chatStartMetadata.contextWindowMetadata.maxContextTokens, 512000);
+
+  const stepMetaBuf = encodeLenDelim(1, encodeVarField(1, 1796108454));
+  const ts = parseStepMetadataTimestamps(stepMetaBuf);
+  assert.equal(ts.createdAt, new Date(1796108454 * 1000).toISOString());
+
+  const traj = calculateTrajectoryMetrics({
+    steps: [null, { metadata: ts }],
+    generatorMetadata: [parsed],
+  });
+  assert.equal(traj.stepCount, 1);
+  assert.equal(traj.totalTokens, 2902 + 14701 + 236);
+  assert.equal(traj.model, 'gemini-4-hydrogen');
+});
+
+test('merges desktop and CLI summary rows and self-heals zero-token cached sessions', () => {
+  const merged = mergeSummaryRows([
+    [{ conversation_id: 'c1', title: 'Desktop Title', step_count: 10, last_modified_time: '2026-12-01 08:00:00Z' }],
+    [
+      { conversation_id: 'c1', title: '', step_count: 14, last_modified_time: '2026-12-01 09:00:00Z' },
+      { conversation_id: 'c2', title: '', step_count: 5, last_modified_time: '2026-12-01 09:30:00Z' },
+    ],
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].conversation_id, 'c2');
+  assert.equal(merged[1].conversation_id, 'c1');
+  assert.equal(merged[1].step_count, 14);
+  assert.equal(merged[1].title, 'Desktop Title');
+
+  assert.equal(
+    needsConversationRefresh({ stepCount: 141, calls: 0, totalTokens: 0 }, { step_count: 141 }, false),
+    true
+  );
+  assert.equal(
+    needsConversationRefresh({ stepCount: 141, calls: 62, totalTokens: 500000 }, { step_count: 141 }, false),
+    false
+  );
 });

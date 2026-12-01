@@ -1,7 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { CACHE_DIR, CONVERSATIONS_DB, PROJECT_CACHE_PATH } from './config.mjs';
+import {
+  CACHE_DIR,
+  CLI_CONVERSATIONS_DB,
+  CONVERSATIONS_DB,
+  CONVERSATION_DB_DIRS,
+  PROJECT_CACHE_PATH,
+} from './config.mjs';
+import { readTrajectoryFallback } from './cli-db.mjs';
 import { retrieveUserQuotaSummary, getUserStatus, getCascadeTrajectory } from './ls-client.mjs';
 import { calculateStepCost, normalizeModelName, resolveModelPrice } from './pricing.mjs';
 
@@ -204,7 +211,20 @@ export async function getTrajectory(cascadeId, force = false, fallbackDate = nul
   if (!cascadeId) return calculateTrajectoryMetrics({}, fallbackDate);
   const old = trajectoryCache.get(cascadeId);
   if (!force && old && Date.now() - old.at < 2000) return old.value;
-  const value = calculateTrajectoryMetrics(await getCascadeTrajectory(cascadeId), fallbackDate);
+  let raw = null;
+  try {
+    raw = await getCascadeTrajectory(cascadeId);
+  } catch {
+    raw = null;
+  }
+  const hasMeta =
+    (Array.isArray(raw?.trajectory?.generatorMetadata) && raw.trajectory.generatorMetadata.length > 0) ||
+    (Array.isArray(raw?.generatorMetadata) && raw.generatorMetadata.length > 0);
+  if (!hasMeta) {
+    const localRaw = readTrajectoryFallback(cascadeId, CONVERSATION_DB_DIRS);
+    if (localRaw) raw = localRaw;
+  }
+  const value = calculateTrajectoryMetrics(raw || {}, fallbackDate);
   trajectoryCache.set(cascadeId, { value, at: Date.now() });
   return value;
 }
@@ -230,7 +250,10 @@ export function projectKeyFromWorkspaceUris(raw, projectId) {
 }
 
 export function needsConversationRefresh(cached, row, force = false) {
-  return force || !cached || num(cached.stepCount) !== num(row.step_count);
+  if (force || !cached) return true;
+  if (num(cached.stepCount) !== num(row.step_count)) return true;
+  if (num(row.step_count) > 0 && cached.calls === 0 && cached.totalTokens === 0) return true;
+  return false;
 }
 
 export function cascadeIdFromPath(pathname) {
@@ -400,22 +423,64 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-export async function getProjectsAndDaily(force = false) {
-  let db;
-  try {
-    db = new DatabaseSync(CONVERSATIONS_DB, { readOnly: true });
-  } catch {
-    return { projects: [], daily: [], today: null, allTimeTotalTokens: 0 };
+export function mergeSummaryRows(rowLists) {
+  const merged = new Map();
+  for (const list of rowLists) {
+    for (const r of list || []) {
+      if (!r?.conversation_id) continue;
+      const prev = merged.get(r.conversation_id);
+      if (!prev) {
+        merged.set(r.conversation_id, { ...r });
+        continue;
+      }
+      const prevSteps = num(prev.step_count);
+      const nextSteps = num(r.step_count);
+      const prevMs = toTimestampMs(prev.last_modified_time);
+      const nextMs = toTimestampMs(r.last_modified_time);
+      const pickNext = nextSteps > prevSteps || (nextSteps === prevSteps && nextMs > prevMs);
+      const base = pickNext ? r : prev;
+      const alt = pickNext ? prev : r;
+      merged.set(r.conversation_id, {
+        ...base,
+        title: base.title || alt.title || '',
+        workspace_uris: base.workspace_uris || alt.workspace_uris,
+        project_id: base.project_id || alt.project_id,
+      });
+    }
   }
-  let rows;
-  try {
-    rows = db
-      .prepare(
-        'SELECT conversation_id, title, workspace_uris, project_id, last_modified_time, step_count FROM conversation_summaries ORDER BY last_modified_time DESC'
-      )
-      .all();
-  } finally {
-    db.close();
+  return [...merged.values()].sort(
+    (a, b) => toTimestampMs(b.last_modified_time) - toTimestampMs(a.last_modified_time)
+  );
+}
+
+function readConversationSummaryRows(dbPaths) {
+  const lists = [];
+  for (const dbPath of dbPaths) {
+    if (!dbPath) continue;
+    let db;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const rows = db
+        .prepare(
+          'SELECT conversation_id, title, workspace_uris, project_id, last_modified_time, step_count FROM conversation_summaries ORDER BY last_modified_time DESC'
+        )
+        .all();
+      lists.push(rows);
+    } catch {
+      // Ignore missing or unreadable DB (e.g. CLI not installed)
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+  return mergeSummaryRows(lists);
+}
+
+export async function getProjectsAndDaily(force = false) {
+  const rows = readConversationSummaryRows([CONVERSATIONS_DB, CLI_CONVERSATIONS_DB]);
+  if (!rows.length) {
+    return { projects: [], daily: [], today: null, allTimeTotalTokens: 0 };
   }
   const cache = await readPersistentCache();
   if (!cache.conversations || typeof cache.conversations !== 'object') cache.conversations = {};
