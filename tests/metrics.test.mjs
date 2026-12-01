@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseQuotaSummary, calculateTrajectoryMetrics, groupProjectConversations, aggregateDailyUsage, projectKeyFromWorkspaceUris, needsConversationRefresh, cascadeIdFromPath, mergeSummaryRows } from '../src/metrics.mjs';
 import { parseGeneratorMetadataProto, parseStepMetadataTimestamps } from '../src/cli-db.mjs';
+import { isCliHost } from '../src/mcp-entry.mjs';
 import { calculateStepCost, resolveModelPrice } from '../src/pricing.mjs';
 
 test('parses Gemini quota buckets to rounded percentages', () => {
@@ -203,6 +204,17 @@ test('merges desktop and CLI summary rows and self-heals zero-token cached sessi
   );
   assert.equal(
     needsConversationRefresh({ stepCount: 141, calls: 62, totalTokens: 500000 }, { step_count: 141 }, false),
+    false
+  );
+});
+
+test('detects agy CLI host environments so CLI MCP instances stay passive', () => {
+  assert.equal(isCliHost({ ANTIGRAVITY_APP_DATA_DIR: 'C:/Users/Administrator/.gemini/antigravity' }), false);
+  assert.equal(isCliHost({ ANTIGRAVITY_APP_DATA_DIR: 'C:/Users/Administrator/.gemini/antigravity-cli' }), true);
+  assert.equal(isCliHost({ ANTIGRAVITY_AGENTAPI_EXE: 'C:\\Users\\a\\.gemini\\antigravity-cli\\bin\\ls.exe' }), true);
+  assert.equal(isCliHost({ ANTIGRAVITY_CLI: '1' }), true);
+  assert.equal(
+    isCliHost({ ANTIGRAVITY_APP_DATA_DIR: 'C:/Users/a/.gemini/antigravity-cli', AGY_CAPSULE_FORCE_BOOT: '1' }),
     false
   );
 });

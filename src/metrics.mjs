@@ -477,7 +477,22 @@ function readConversationSummaryRows(dbPaths) {
   return mergeSummaryRows(lists);
 }
 
+let inFlightProjects = null;
+let inFlightProjectsForce = null;
+
 export async function getProjectsAndDaily(force = false) {
+  if (force && inFlightProjectsForce) return inFlightProjectsForce;
+  if (!force && (inFlightProjects || inFlightProjectsForce)) return inFlightProjects || inFlightProjectsForce;
+  const run = computeProjectsAndDaily(force).finally(() => {
+    if (force) inFlightProjectsForce = null;
+    else inFlightProjects = null;
+  });
+  if (force) inFlightProjectsForce = run;
+  else inFlightProjects = run;
+  return run;
+}
+
+async function computeProjectsAndDaily(force = false) {
   const rows = readConversationSummaryRows([CONVERSATIONS_DB, CLI_CONVERSATIONS_DB]);
   if (!rows.length) {
     return { projects: [], daily: [], today: null, allTimeTotalTokens: 0 };

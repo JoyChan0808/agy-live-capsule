@@ -1,6 +1,6 @@
 {
   "name": "agy-live-capsule",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "Zero-dependency real-time telemetry capsule for Google Antigravity Desktop: Gemini 5h/weekly quota, cache hit rate, context %, daily heatmap (in 亿 tokens), and historical project cache.",
   "type": "module",
   "license": "MIT",

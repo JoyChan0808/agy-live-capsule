@@ -775,25 +775,35 @@ export const overlayBundle = String.raw`(() => {
       .join('');
   }
 
+  let statusInFlight = false;
   async function loadStatus(force = false) {
+    if (statusInFlight && !force) return;
+    statusInFlight = true;
     const id = location.pathname.match(/\/c\/([0-9a-f-]+)/i)?.[1] || '';
     try {
-      const res = await fetch(API + '/api/status?cascadeId=' + encodeURIComponent(id) + (force ? '&force=1' : ''));
+      const res = await fetch(API + '/api/status?cascadeId=' + encodeURIComponent(id) + (force ? '&force=1' : ''), {
+        signal: AbortSignal.timeout(8000),
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       state = { ...state, ...data, error: false };
     } catch {
       state.error = true;
+    } finally {
+      statusInFlight = false;
     }
     renderCapsule();
     if (isOpen) renderPortal();
   }
 
   async function loadProjects(force = false) {
+    if (state.projectsLoading && !force) return;
     state.projectsLoading = true;
     if (isOpen) renderPortal();
     try {
-      const res = await fetch(API + '/api/projects' + (force ? '?force=1' : ''));
+      const res = await fetch(API + '/api/projects' + (force ? '?force=1' : ''), {
+        signal: AbortSignal.timeout(15000),
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       state.projects = data.projects || [];
